@@ -86,6 +86,27 @@ img.cam{width:100%;border-radius:9px;display:block;background:var(--bar);aspect-
   </section>
   <section class="ovrline" id="ovrBox" style="display:none"></section>
  
+  <!-- INTERACTIVE: assistant + manual override -->
+  <!-- ASSISTANT -->
+  <section class="card wide">
+    <h2>Assistant <span id="llmDot" class="dot"></span></h2>
+    <div id="goalNow" style="font-size:13px;margin:0 0 10px"></div>
+    <div class="lbl">Tell the barn something</div>
+    <form id="goalForm" style="margin-top:4px"><input id="goal" class="grow" placeholder="e.g. milk prices are high, cool harder"><button>Send</button><button type="button" id="goalReset" title="Drop the custom goal and go back to the default">Default</button></form>
+    <div class="lbl" id="goalMsg" style="margin-top:6px"></div>
+    <div class="lbl" style="margin-top:12px">Ask why</div>
+    <div class="chat" id="chat" style="margin-top:4px"></div>
+    <form id="askForm"><input id="ask" class="grow" placeholder="Why did the fans speed up?"><button>Ask</button></form>
+  </section>
+ 
+  <!-- MANUAL FAN OVERRIDE (operator control, not an LLM feature) -->
+  <section class="card wide">
+    <h2>Manual fan override</h2>
+    <form id="ovrForm" style="margin-top:4px"><input id="ovrDuty" class="grow" type="number" min="0" max="100" placeholder="Fan %"><button class="on">Set</button><button type="button" id="ovrStop">Auto</button></form>
+    <div class="err" id="ovrErr"></div>
+  </section>
+ 
+  <!-- DATA: barn (shows model output + inputs per side), camera + sensors, recent decisions -->
   <!-- BARN MAP — the hero -->
   <section class="card wide">
     <h2>Barn</h2>
@@ -110,31 +131,13 @@ img.cam{width:100%;border-radius:9px;display:block;background:var(--bar);aspect-
     <div class="lbl" id="seen" style="margin-top:6px"></div>
   </section>
  
-  <!-- MODEL OUTPUT -->
+  <!-- RECENT DECISIONS -->
   <section class="card wide">
-    <h2>Model output</h2>
-    <div id="zones"></div>
+    <h2>Recent decisions</h2>
+    <div class="scroll"><table><thead><tr><th>Time</th><th>THI</th><th>Eff. THI</th><th>Rise</th><th>Fans</th><th></th></tr></thead><tbody id="rows"></tbody></table></div>
   </section>
  
-  <!-- MANUAL FAN OVERRIDE (operator control, not an LLM feature) -->
-  <section class="card wide">
-    <h2>Manual fan override</h2>
-    <form id="ovrForm" style="margin-top:4px"><input id="ovrDuty" class="grow" type="number" min="0" max="100" placeholder="Fan %"><button class="on">Set</button><button type="button" id="ovrStop">Auto</button></form>
-    <div class="err" id="ovrErr"></div>
-  </section>
- 
-  <!-- ASSISTANT -->
-  <section class="card wide">
-    <h2>Assistant <span id="llmDot" class="dot"></span></h2>
-    <div id="goalNow" style="font-size:13px;margin:0 0 10px"></div>
-    <div class="lbl">Tell the barn something</div>
-    <form id="goalForm" style="margin-top:4px"><input id="goal" class="grow" placeholder="e.g. milk prices are high, cool harder"><button>Send</button><button type="button" id="goalReset" title="Drop the custom goal and go back to the default">Default</button></form>
-    <div class="lbl" id="goalMsg" style="margin-top:6px"></div>
-    <div class="lbl" style="margin-top:12px">Ask why</div>
-    <div class="chat" id="chat" style="margin-top:4px"></div>
-    <form id="askForm"><input id="ask" class="grow" placeholder="Why did the fans speed up?"><button>Ask</button></form>
-  </section>
- 
+  <!-- DEMO / TESTING: check inputs vs outputs, demo box -->
   <!-- CHECK INPUTS vs OUTPUTS -->
   <section class="card wide">
     <h2>Check inputs against outputs</h2>
@@ -158,12 +161,6 @@ img.cam{width:100%;border-radius:9px;display:block;background:var(--bar);aspect-
       <div class="lbl" style="margin:12px 0 4px">What each fan speed would do</div>
       <div class="scroll"><table><thead><tr><th>Fan</th><th>Air speed</th><th>Effective THI</th><th>Predicted rise</th></tr></thead><tbody id="cCurve"></tbody></table></div>
     </div>
-  </section>
- 
-  <!-- RECENT DECISIONS -->
-  <section class="card wide">
-    <h2>Recent decisions</h2>
-    <div class="scroll"><table><thead><tr><th>Time</th><th>THI</th><th>Eff. THI</th><th>Rise</th><th>Fans</th><th></th></tr></thead><tbody id="rows"></tbody></table></div>
   </section>
  
   <!-- DEMO (presentation: sensor dropout + failsafe) -->
@@ -234,8 +231,16 @@ function drawBarn(s, d){
       cowCell(q, per[q], occ.includes(q), cls)).join("");
     const rise = a && a.cows_present ? c2(a.rise_c) : "no cows";
     const air = a ? `${a.air_speed_m_s.toFixed(2)} m/s` : "–";
+    const forced = a && a.cows_present && a.fan_duty_pct > a.ml_duty_pct + 0.5;  // hardware failsafe raised it
+    const tag = forced ? ` <span class="pill warn" title="model wanted ${a.ml_duty_pct.toFixed(0)}%">failsafe</span>` : "";
+    const inputs = a
+      ? `THI ${a.thi_ambient.toFixed(1)} → eff ${a.thi_eff.toFixed(1)} · clustering ${a.clustering} · lying ${(a.lying*100).toFixed(0)}% · ${hhmm(a.hour)}`
+        + (a.cows_present && !a.target_reached ? " · at full, rise still above target" : "")
+      : "no sensor data";
     return `<div class="side"><div class="top"><b>${esc(z.name)}</b><span class="fanbig" title="${fanTitle(fan)}">${fanLabel(fan)}</span></div>
-      ${cells}<div class="foot"><span>rise ${rise}</span><span>${air} · fans ${z.fan_label || z.fans.join("+")}</span></div></div>`;
+      ${cells}
+      <div class="foot"><span class="lbl">Model output${tag}</span><span>fans ${fanLabel(fan)} · rise ${rise} · ${air}</span></div>
+      <div class="ins"><span class="lbl">Inputs</span> &nbsp;${inputs}</div></div>`;
   }).join("");
   $("barn").innerHTML = `<div class="lead wide" style="grid-column:1/-1">fans</div>${html}<div class="lead wide" style="grid-column:1/-1">far end</div>`;
 }
@@ -286,26 +291,6 @@ async function refresh(){
  
   const d = s.decisions[s.decisions.length-1];
   drawBarn(s, d);
- 
-  // model output per zone
-  if(d){
-    $("zones").innerHTML = d.areas.map(a => {
-      const fan = d.fan_duty_pct[a.fans[0]-1];
-      const forced = a.cows_present && a.fan_duty_pct > a.ml_duty_pct + 0.5;
-      const chip = !a.cows_present ? `<span class="pill">no cows</span>`
-        : forced ? `<span class="pill warn" title="model wanted ${a.ml_duty_pct.toFixed(0)}%">safety raised</span>`
-        : `<span class="pill ok">model</span>`;
-      return `<div class="zone"><div class="hd"><b>${esc(a.area)}</b>${chip}</div>
-        <div class="metrics">
-          <div><div class="lbl">Fans</div><div class="v" title="${fanTitle(fan)}">${fanLabel(fan)}</div></div>
-          <div><div class="lbl">Predicted rise</div><div class="v">${a.cows_present?c2(a.rise_c):"–"}</div></div>
-          <div><div class="lbl">Air speed</div><div class="v">${a.air_speed_m_s.toFixed(2)}</div></div>
-          <div><div class="lbl">Cows</div><div class="v">${a.cows_present?esc(a.quadrants_used.join(" ")):"none"}</div></div>
-        </div>
-        <div class="ins">THI ${a.thi_ambient.toFixed(1)} → eff ${a.thi_eff.toFixed(1)} · clustering ${a.clustering} · lying ${(a.lying*100).toFixed(0)}% · ${hhmm(a.hour)}${a.cows_present && !a.target_reached ? " · at full, rise still above target" : ""}</div>
-      </div>`;
-    }).join("") || `<div class="lbl">No data (failsafe) — fans ${d.fan_duty_pct.map(f=>fanLabel(f)).join(" / ")}</div>`;
-  }
  
   // faults
   $("faultBox").style.display = s.faults.length ? "" : "none";
@@ -370,12 +355,12 @@ $("host").oninput=()=>hostTyped=true;
 $("hostForm").onsubmit = e => { e.preventDefault(); hostTyped=false; post("/api/llm_host",{host:$("host").value}).then(refresh); };
 $("goalForm").onsubmit = async e => { e.preventDefault(); const text=$("goal").value.trim(); if(!text)return;
   $("goalMsg").textContent="Asking…"; const r = await post("/api/goal",{text});
-  $("goalMsg").textContent = r.error ? r.error
-    : `✓ ${r.reason} → full cooling at ${r.target_rise_c}°C rise (${goalDir(r.target_rise_c)})${r.min_duty_pct>0?`, min fans ${r.min_duty_pct}%`:""}${r.clamped?" · clamped to limits":""}`;
+  // the full reason now lives in the persistent "Now:" line above; here just flag errors / clamping
+  $("goalMsg").textContent = r.error ? r.error : (r.clamped ? "✓ set (clamped to limits)" : "");
   $("goal").value=""; refresh(); };
 $("goalReset").onclick = async () => { $("goalMsg").textContent="Resetting…";
   const r = await post("/api/goal/reset",{});
-  $("goalMsg").textContent = r.error ? r.error : `✓ back to default → full cooling at ${r.target_rise_c}°C rise (${goalDir(r.target_rise_c)})`;
+  $("goalMsg").textContent = r.error ? r.error : "";
   refresh(); };
 function addMsg(t,me){ const m=document.createElement("div"); m.className="msg"+(me?" me":""); m.textContent=t; $("chat").appendChild(m); $("chat").scrollTop=1e9; return m; }
 $("askForm").onsubmit = async e => { e.preventDefault(); const text=$("ask").value.trim(); if(!text)return;
