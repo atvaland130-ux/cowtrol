@@ -139,11 +139,12 @@ img.cam{width:100%;border-radius:9px;display:block;background:var(--bar);aspect-
   <section class="card">
     <h2>Inputs</h2>
     <form id="manForm" class="fields" style="margin-top:8px">
-      <label>Solar (W/m²)<input id="mS" inputmode="decimal"></label>
+      <label>Solar (W/m²)<input id="mS" inputmode="decimal" placeholder="auto"></label>
       <label>Clock (0–23.9)<input id="mH" inputmode="decimal" placeholder="real time"></label>
       <button>Apply</button>
     </form>
     <div class="err" id="manErr"></div>
+    <div class="lbl" id="solarNow" style="margin-top:6px"></div>
     <div class="lbl" id="clockNow" style="margin-top:6px"></div>
     <div id="simBox" style="display:none;margin-top:10px">
       <div class="lbl">Test faults (simulation)</div>
@@ -183,6 +184,21 @@ img.cam{width:100%;border-radius:9px;display:block;background:var(--bar);aspect-
   <section class="card wide">
     <h2>Recent decisions</h2>
     <div class="scroll"><table><thead><tr><th>Time</th><th>THI</th><th>Eff. THI</th><th>Rise</th><th>Fans</th><th></th></tr></thead><tbody id="rows"></tbody></table></div>
+  </section>
+ 
+  <!-- DEMO (presentation: sensor dropout + failsafe) -->
+  <section class="card wide">
+    <h2>Demo</h2>
+    <div class="lbl" style="margin-top:4px">Cut out a sensor — the barn borrows that quadrant from its side neighbors and the model keeps running (fans are not forced).</div>
+    <div class="btns" id="demoDropBtns" style="margin-top:6px"></div>
+    <div class="lbl" style="margin-top:14px">Force the input-fault failsafe — drives every fan to 100% (what happens on a real sensor failure when safety is on).</div>
+    <div class="btns" style="margin-top:6px">
+      <button type="button" id="demoFailOn">Force failsafe (fans 100%)</button><button type="button" id="demoFailOff">Clear failsafe</button>
+    </div>
+    <div class="btns" style="margin-top:10px"><button type="button" id="demoClear">Reset all demo</button></div>
+    <div class="lbl" id="demoNow" style="margin-top:10px"></div>
+  </section>
+ 
   <!-- SETTINGS (tucked away) -->
   <details class="card wide" style="font-size:13px">
     <summary style="cursor:pointer;color:var(--mut,#888)">Settings</summary>
@@ -252,7 +268,7 @@ async function refresh(){
   let s;
   try { s = await (await fetch("/api/state")).json(); } catch(e){ $("meta").textContent="Pi unreachable"; return; }
   if(s.server_clock){ $("mH").placeholder = `real time (${s.server_clock})`;
-    $("clockNow").textContent = `Pi clock now: ${s.server_clock}  ·  ${s.server_hour}`; }
+    $("clockNow").textContent = `Pi clock now: ${s.server_clock}`; }
   const last0 = s.decisions[s.decisions.length-1];
   $("meta").textContent = `${s.model} · safety ${last0 ? last0.safety_status : "–"}`;
   $("llmDot").style.background = s.llm_online ? "var(--good)" : "var(--bad)";
@@ -264,6 +280,9 @@ async function refresh(){
     setupDone=true;
   }
   if(!manTyped){ $("mS").value=s.manual.solar_wm2; $("mH").value=s.manual.clock_hour ?? ""; }
+  if(s.weather_on){ $("solarNow").textContent = s.solar_auto
+      ? `Solar: auto from live weather (${s.manual.solar_wm2} W/m²)`
+      : `Solar: manual hold — enter 0 to resume auto`; }
   quadsSel = s.manual.occupied_quadrants;
  
   // sensors
@@ -324,6 +343,15 @@ async function refresh(){
     `<tr><td>${d.timestamp.slice(11)}</td><td>${d.thi?.toFixed(1)??"–"}</td><td>${d.thi_eff?.toFixed(1)??"–"}</td><td>${d.rise_c==null?"failsafe":c2(d.rise_c)}</td><td>${d.fan_duty_pct.map(f=>fanLabel(f)).join(" / ")}</td><td class="${d.safety_status==="Safe"?"ok":"warn"}">${d.safety_status}</td></tr>`).join("");
  
   $("simBox").style.display = s.simulate ? "" : "none";
+  if($("demoDropBtns")){
+    const drop = s.demo_drop || [];
+    $("demoDropBtns").innerHTML = (s.all_quadrants || []).map(q =>
+      `<button type="button" class="${drop.includes(q)?'on':''}" data-q="${q}">${q}${drop.includes(q)?' ✕':''}</button>`).join("");
+    const bits = [];
+    if(drop.length) bits.push(`Cut out: ${drop.join(", ")} — borrowing side neighbors, model still running.`);
+    if(s.demo_fault) bits.push(`⚠ Failsafe forced — all fans at 100%.`);
+    $("demoNow").textContent = bits.join("   ") || "No demo active.";
+  }
   window._goalTarget = s.goal.target_rise_c;   // used silently by the check tool
   $("goalNow").innerHTML = `<b>Now:</b> fans reach full at ${s.goal.target_rise_c}°C rise (${goalDir(s.goal.target_rise_c)})`
     + `${s.goal.min_duty_pct>0?` · min fans ${s.goal.min_duty_pct}%`:""}`
@@ -336,10 +364,15 @@ $("ovrStop").onclick = () => post("/api/override",{stop:true}).then(refresh);
 ["mS","mH"].forEach(id=>$(id).oninput=()=>manTyped=true);
 const sendManual = async b => { $("manErr").textContent=""; const r=await post("/api/manual",b);
   if(r.error)$("manErr").textContent=r.error; manTyped=false; setTimeout(refresh,300); };
-$("manForm").onsubmit = e => { e.preventDefault(); const h=$("mH").value.trim();
-  sendManual({solar_wm2:Number($("mS").value), clock_hour: h===""?null:Number(h)}); };
+$("manForm").onsubmit = e => { e.preventDefault(); const h=$("mH").value.trim(); const sv=$("mS").value.trim();
+  sendManual({solar_wm2: sv===""?null:Number(sv), clock_hour: h===""?null:Number(h)}); };
 $("simBox").onclick = e => { const b=e.target.dataset; const body = b.sen?{sensor:b.sen}:b.bump?{thi_bump:Number(b.bump)}:null;
   if(body) post("/api/sim_fault",body).then(()=>setTimeout(refresh,1500)); };
+$("demoDropBtns").onclick = e => { const b=e.target; const q=b.dataset&&b.dataset.q; if(!q) return;
+  post("/api/demo",{drop:q, on:!b.classList.contains("on")}).then(()=>setTimeout(refresh,400)); };
+$("demoFailOn").onclick = () => post("/api/demo",{failsafe:true}).then(()=>setTimeout(refresh,400));
+$("demoFailOff").onclick = () => post("/api/demo",{failsafe:false}).then(()=>setTimeout(refresh,400));
+$("demoClear").onclick = () => post("/api/demo",{clear:true}).then(()=>setTimeout(refresh,400));
 $("host").oninput=()=>hostTyped=true;
 $("hostForm").onsubmit = e => { e.preventDefault(); hostTyped=false; post("/api/llm_host",{host:$("host").value}).then(refresh); };
 $("goalForm").onsubmit = async e => { e.preventDefault(); const text=$("goal").value.trim(); if(!text)return;
