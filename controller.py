@@ -571,8 +571,9 @@ def make_app(ctl, cfg):
         chat_history.clear()
         return jsonify(ok=True)
  
-    @app.post("/api/manual")               # inputs we do not sense yet (solar, clustering, lying, occupied quadrants)
-                                           # and the clock override
+    @app.post("/api/manual")               # the operator-set inputs: solar (unless weather drives it),
+                                           # occupied quadrants, and the clock override. Clustering/lying
+                                           # come from the camera, not here.
     def manual():
         j = request.json or {}
         quads = [q for a in cfg["areas"] for q in a["quadrants"]]
@@ -585,19 +586,14 @@ def make_app(ctl, cfg):
                     solar_to_auto = True          # ONLY a blank box hands solar back to live weather
                 else:
                     vals["solar_wm2"] = float(sv)  # a typed number (including 0) is a manual hold
-            if "clustering" in j:
-                vals["clustering"] = float(j["clustering"])
-            if "lying" in j:
-                vals["lying"] = float(j["lying"])
             if "occupied_quadrants" in j:
                 vals["occupied_quadrants"] = [q for q in j["occupied_quadrants"] if q in quads]
             if "clock_hour" in j:
                 vals["clock_hour"] = None if j["clock_hour"] in (None, "") else float(j["clock_hour"])
         except (TypeError, ValueError):
             return jsonify(error="Enter numbers."), 400
-        if not (0 <= vals.get("solar_wm2", 0) <= 1400 and vals.get("clustering", 0) >= 0
-                and 0 <= vals.get("lying", 0) <= 1):
-            return jsonify(error="Out of range (solar 0-1400 W/m2, clustering 0 or more, lying 0-1)."), 400
+        if not (0 <= vals.get("solar_wm2", 0) <= 1400):
+            return jsonify(error="Out of range (solar 0-1400 W/m2)."), 400
         err = check_hour(vals.get("clock_hour"))
         if err:
             return jsonify(error=f"Out of range ({err})."), 400
