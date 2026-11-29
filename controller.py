@@ -170,6 +170,9 @@ class Controller:
         self.lock = threading.Lock()
         self.goal = {**clamp_goal(cfg, **cfg["goal"]["default"]), "note": "default", "source": "config"}
         self.manual = dict(cfg["manual_inputs"])
+        # solar auto mode: when weather is enabled, live weather drives solar_wm2 until the operator
+        # types a manual value (then it holds); clearing the box / entering 0 hands control back to auto.
+        self.solar_auto = bool(cfg.get("weather", {}).get("enabled"))
         self.decisions = collections.deque(maxlen=50)
         self.sensor_ids = sensor_ids(cfg)
         now = time.time()
@@ -184,6 +187,10 @@ class Controller:
         self.override = ManualOverride(cfg)
         self.guard = InputGuard(cfg, self.sensor_ids)
         self.faults = []
+        # Demo controls (presentation): demo_drop = sensor ids forced "not answering" (shows neighbor-borrowing,
+        # model keeps running); demo_fault = a forced input fault that drives the fail-safe (fans 100%).
+        self.demo_drop = set()
+        self.demo_fault = None
         self.camera, self.camera_status = None, {"enabled": False}
         cam_cfg = cfg["safety_checks"]["camera"]
         if isinstance(link, SimLink) or cam_cfg["enabled"]:
@@ -231,15 +238,24 @@ class Controller:
         w = self.cfg.get("weather", {})
         refresh_s = float(w.get("refresh_s", 600))
         while True:
-            ghi = fetch_solar_wm2(self.cfg)
-            if ghi is not None:
-                with self.lock:
-                    self.manual["solar_wm2"] = round(ghi, 1)
-                self.event(f"Weather: solar set to {ghi:.0f} W/m2")
-                self.decide_now.set()
-            else:
-                print("[weather] fetch failed; keeping current solar value")
+            if self.solar_auto:          # a manual solar value (set on the dashboard) pauses auto
+                self.apply_weather_solar()
             time.sleep(refresh_s)
+ 
+    def apply_weather_solar(self):
+        """Fetch live solar once and write it into manual['solar_wm2']. No-op on fetch failure."""
+        ghi = fetch_solar_wm2(self.cfg)
+        if ghi is not None:
+            with self.lock:
+                self.manual["solar_wm2"] = round(ghi, 1)
+            self.event(f"Weather: solar set to {ghi:.0f} W/m2")
+            self.decide_now.set()
+        else:
+            print("[weather] fetch failed; keeping current solar value")
+ 
+    def refetch_solar(self):
+        """Resume auto solar immediately (used when the operator clears the manual value)."""
+        threading.Thread(target=self.apply_weather_solar, daemon=True).start()
  
     def handle_reading(self, line):
         """S,<temp>,<rh>  or  S,<sensor>,<temp>,<rh>"""
@@ -275,7 +291,7 @@ class Controller:
                 if sn["window"]:
                     sn["last"] = tuple(float(v) for v in np.mean(sn["window"], axis=0))
                     sn["window"] = []
-                silent = now - sn["seen"] >= limit
+                silent = now - sn["seen"] >= limit or sid in self.demo_drop   # demo: force this sensor "not answering"
                 if silent != sn["down"]:
                     sn["down"] = silent
                     changes.append(f"Sensor {sid} {'is not answering' if silent else 'is answering again'}")
@@ -293,19 +309,17 @@ class Controller:
             else:
                 try:
                     frame = self.camera.frame()
-                    if self.camera.reference is None and frame is not None:
-                        self.camera.set_reference(frame)          # first good view = normal view
-                        self.event("Camera reference frame saved")
-                    why, bright, sim = ("camera returned no image", 0.0, None) if frame is None else \
-                        camera_health(frame, self.camera.reference, self.cfg)
-                    self.camera_status.update(brightness=round(bright, 1),
-                                              similarity=None if sim is None else round(sim, 2), fault=why)
+                    why, bright = ("camera returned no image", 0.0) if frame is None else \
+                        camera_health(frame, self.cfg)
+                    self.camera_status.update(brightness=round(bright, 1), fault=why)
                     if why:
                         faults.append(why[0].upper() + why[1:])
                 except Exception as e:
                     faults.append(f"Camera error: {e}")
+        if self.demo_fault:
+            faults.append(self.demo_fault)               # demo button: behaves exactly like a real input fault
         new, cleared = set(faults) - set(self.faults), set(self.faults) - set(faults)
-        acts = self.cfg["safety"].get("enabled", True)   # with safety off, a fault is logged but does NOT force fans
+        acts = self.cfg["safety"].get("enabled", True) or bool(self.demo_fault)   # safety off: logged only; demo button forces the failsafe
         for f in sorted(new):
             self.event(f"FAULT: {f} -> fans 100%" if acts else f"Sensor note (safety off, model keeps running): {f}")
         for f in sorted(cleared):
@@ -323,7 +337,7 @@ class Controller:
         if msg:
             self.event(msg)
         rec["faults"] = list(faults)
-        if faults and self.cfg["safety"].get("enabled", True):
+        if faults and (self.cfg["safety"].get("enabled", True) or self.demo_fault):
             # Only blast the fans if there are cows to protect. If every zone is empty (camera), a sensor
             # fault leaves the fans off. When the stale guard already handled the command (no areas in the
             # record) keep that command and just flag the fault.
@@ -491,6 +505,9 @@ def make_app(ctl, cfg):
                            goal_default=cfg["goal"]["default"], manual=ctl.manual,
                            server_hour=round(_lt.tm_hour + _lt.tm_min / 60.0, 2),
                            server_clock=time.strftime("%I:%M %p").lstrip("0"),
+                           weather_on=bool(cfg.get("weather", {}).get("enabled")), solar_auto=ctl.solar_auto,
+                           demo_fault=ctl.demo_fault, all_quadrants=[q for a in cfg["areas"] for q in a["quadrants"]],
+                           demo_drop=sorted(q for q, s in cfg["quadrant_sensors"].items() if s in ctl.demo_drop),
                            cbt={"baseline_c": cfg["goal"].get("baseline_c"),
                                 "stress_threshold_c": cfg["goal"].get("stress_threshold_c")},
                            decisions=list(ctl.decisions)[-cfg["llm"]["history"]:], events=list(ctl.events),
@@ -553,9 +570,14 @@ def make_app(ctl, cfg):
         j = request.json or {}
         quads = [q for a in cfg["areas"] for q in a["quadrants"]]
         vals = {}
+        solar_to_auto = False
         try:
             if "solar_wm2" in j:
-                vals["solar_wm2"] = float(j["solar_wm2"])
+                sv = j["solar_wm2"]
+                if sv in (None, "") or float(sv) <= 0:
+                    solar_to_auto = True          # blank or 0 -> hand solar back to live weather
+                else:
+                    vals["solar_wm2"] = float(sv)
             if "clustering" in j:
                 vals["clustering"] = float(j["clustering"])
             if "lying" in j:
@@ -572,6 +594,15 @@ def make_app(ctl, cfg):
         err = check_hour(vals.get("clock_hour"))
         if err:
             return jsonify(error=f"Out of range ({err})."), 400
+        # solar auto/manual switch (like the clock's null = auto)
+        if solar_to_auto:
+            if cfg.get("weather", {}).get("enabled"):
+                ctl.solar_auto = True
+                ctl.refetch_solar()               # resume live weather now, not at the next refresh
+            else:
+                vals["solar_wm2"] = 0.0            # weather off: 0 just means 0
+        elif "solar_wm2" in vals:
+            ctl.solar_auto = False                # a manual value pauses auto until cleared
         ctl.set_manual(vals)
         return jsonify(ok=True)
  
@@ -633,17 +664,7 @@ def make_app(ctl, cfg):
         ctl.start_override(duty)
         return jsonify(ok=True)
  
-    @app.post("/api/camera_reference")     # re-take the camera's normal view after mounting it
-    def camera_reference():
-        if ctl.camera is None:
-            return jsonify(error="No camera."), 400
-        frame = ctl.camera.frame()
-        if frame is None:
-            return jsonify(error="Camera returned no image."), 400
-        ctl.camera.set_reference(frame)
-        ctl.event("Camera reference frame re-taken")
-        ctl.decide_now.set()
-        return jsonify(ok=True)
+    # (the /api/camera_reference endpoint was removed with the reference-picture check)
  
     @app.post("/api/sim_fault")            # --simulate only: test buttons for the safeguards
     def sim_fault():
@@ -658,6 +679,30 @@ def make_app(ctl, cfg):
             ctl.link.t += float(j["thi_bump"])
         ctl.decide_now.set()
         return jsonify(ok=True)
+ 
+    @app.post("/api/demo")                 # presentation controls (work on real hardware, independent of safety.enabled)
+    def demo():
+        j = request.json or {}
+        q2s = cfg["quadrant_sensors"]
+        if j.get("clear"):                 # reset everything
+            ctl.demo_drop.clear()
+            ctl.demo_fault = None
+            ctl.event("Demo reset")
+        if "drop" in j:                    # toggle one quadrant's sensor "cut out" (-> borrows neighbors)
+            sid = q2s.get(j["drop"])
+            if sid is not None:
+                if j.get("on", True):
+                    ctl.demo_drop.add(sid)
+                    ctl.event(f"DEMO: sensor for {j['drop']} cut out (borrowing neighbors)")
+                else:
+                    ctl.demo_drop.discard(sid)
+                    ctl.event(f"DEMO: sensor for {j['drop']} restored")
+        if "failsafe" in j:                # force / clear the input-fault fail-safe (fans 100%)
+            ctl.demo_fault = "DEMO: simulated sensor fault" if j["failsafe"] else None
+            ctl.event("DEMO failsafe ON (fans 100%)" if ctl.demo_fault else "DEMO failsafe cleared")
+        ctl.decide_now.set()
+        dropped_quads = sorted(q for q, s in q2s.items() if s in ctl.demo_drop)
+        return jsonify(ok=True, demo_drop=dropped_quads, demo_fault=ctl.demo_fault)
  
     @app.post("/api/llm_host")             # hotspot IPs change: update without editing config
     def set_host():
