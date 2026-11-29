@@ -116,17 +116,13 @@ img.cam{width:100%;border-radius:9px;display:block;background:var(--bar);aspect-
     <div id="zones"></div>
   </section>
  
-  <!-- MANUAL OVERRIDE -->
-  <section class="card">
-    <h2>Manual fan override</h2>
-    <form id="ovrForm"><input id="ovrDuty" class="grow" type="number" min="0" max="100" placeholder="Fan %"><button class="on">Set</button><button type="button" id="ovrStop">Auto</button></form>
-    <div class="err" id="ovrErr"></div>
-  </section>
- 
-  <!-- ASSISTANT: instruction + question -->
-  <section class="card">
+  <!-- ASSISTANT + MANUAL OVERRIDE (operator controls) -->
+  <section class="card wide">
     <h2>Assistant <span id="llmDot" class="dot"></span></h2>
-    <div id="goalNow" style="font-size:13px;margin-bottom:10px"></div>
+    <div class="lbl">Manual fan override</div>
+    <form id="ovrForm" style="margin-top:4px"><input id="ovrDuty" class="grow" type="number" min="0" max="100" placeholder="Fan %"><button class="on">Set</button><button type="button" id="ovrStop">Auto</button></form>
+    <div class="err" id="ovrErr"></div>
+    <div id="goalNow" style="font-size:13px;margin:14px 0 10px"></div>
     <div class="lbl">Tell the barn something</div>
     <form id="goalForm" style="margin-top:4px"><input id="goal" class="grow" placeholder="e.g. milk prices are high, cool harder"><button>Send</button><button type="button" id="goalReset" title="Drop the custom goal and go back to the default">Default</button></form>
     <div class="lbl" id="goalMsg" style="margin-top:6px"></div>
@@ -176,8 +172,6 @@ img.cam{width:100%;border-radius:9px;display:block;background:var(--bar);aspect-
       <button>Apply</button>
     </form>
     <div class="err" id="manErr"></div>
-    <div class="lbl" id="solarNow" style="margin-top:6px"></div>
-    <div class="lbl" id="clockNow" style="margin-top:6px"></div>
     <div id="simBox" style="display:none;margin-top:10px">
       <div class="lbl">Test faults (simulation)</div>
       <div class="btns">
@@ -263,8 +257,7 @@ function drawBoxes(v){
 async function refresh(){
   let s;
   try { s = await (await fetch("/api/state")).json(); } catch(e){ $("meta").textContent="Pi unreachable"; return; }
-  if(s.server_clock){ $("mH").placeholder = `real time (${s.server_clock})`;
-    $("clockNow").textContent = `Pi clock now: ${s.server_clock}`; }
+  if(s.server_clock){ $("mH").placeholder = `real time (${s.server_clock})`; }
   $("meta").textContent = "";
   $("llmDot").style.background = s.llm_online ? "var(--good)" : "var(--bad)";
   if(!hostTyped) $("host").value = s.llm_host || "";
@@ -275,9 +268,6 @@ async function refresh(){
     setupDone=true;
   }
   if(!manTyped){ $("mS").value=s.manual.solar_wm2; $("mH").value=s.manual.clock_hour ?? ""; }
-  if(s.weather_on){ $("solarNow").textContent = s.solar_auto
-      ? `Solar: auto from live weather (${s.manual.solar_wm2} W/m²)`
-      : `Solar: manual hold — leave blank to resume auto`; }
   quadsSel = s.manual.occupied_quadrants;
  
   // sensors
