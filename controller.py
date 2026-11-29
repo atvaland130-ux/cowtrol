@@ -191,6 +191,7 @@ class Controller:
         # model keeps running); demo_fault = a forced input fault that drives the fail-safe (fans 100%).
         self.demo_drop = set()
         self.demo_fault = None
+        self._hw_forced = False       # set when a sensor has no trustworthy neighbour -> forces fail-safe
         self.camera, self.camera_status = None, {"enabled": False}
         cam_cfg = cfg["safety_checks"]["camera"]
         if isinstance(link, SimLink) or cam_cfg["enabled"]:
@@ -300,9 +301,12 @@ class Controller:
             self.event(c)
         return out
  
-    def check_inputs(self, values):
-        """Alt 2: validate every input before the model runs. Returns a list of fault messages."""
+    def check_inputs(self, values, unsafe=()):
+        """Alt 2: validate every input before the model runs. Returns a list of fault messages.
+        `unsafe` = quadrants with no trustworthy nearby sensor (whole side down) from resolve_readings;
+        these are a hardware malfunction, so they force the fail-safe even when safety.enabled is off."""
         faults = [f"Sensor {sid}: {why}" for sid, why in self.guard.faults(values).items()]
+        faults += [f"No trustworthy sensor near {q} (its whole side is down)" for q in unsafe]
         if self.camera_status.get("enabled"):
             if self.camera is None:
                 faults.append(self.camera_status["error"])
@@ -319,7 +323,10 @@ class Controller:
         if self.demo_fault:
             faults.append(self.demo_fault)               # demo button: behaves exactly like a real input fault
         new, cleared = set(faults) - set(self.faults), set(self.faults) - set(faults)
-        acts = self.cfg["safety"].get("enabled", True) or bool(self.demo_fault)   # safety off: logged only; demo button forces the failsafe
+        # A missing sensor with no trustworthy neighbour is a hardware malfunction, so it fails the fans safe
+        # even with safety.enabled off (same posture as the no-data guard). The demo button does the same.
+        self._hw_forced = bool(unsafe)
+        acts = self.cfg["safety"].get("enabled", True) or bool(self.demo_fault) or self._hw_forced
         for f in sorted(new):
             self.event(f"FAULT: {f} -> fans 100%" if acts else f"Sensor note (safety off, model keeps running): {f}")
         for f in sorted(cleared):
@@ -337,7 +344,7 @@ class Controller:
         if msg:
             self.event(msg)
         rec["faults"] = list(faults)
-        if faults and (self.cfg["safety"].get("enabled", True) or self.demo_fault):
+        if faults and (self.cfg["safety"].get("enabled", True) or self.demo_fault or getattr(self, "_hw_forced", False)):
             # Only blast the fans if there are cows to protect. If every zone is empty (camera), a sensor
             # fault leaves the fans off. When the stale guard already handled the command (no areas in the
             # record) keep that command and just flag the fault.
@@ -397,8 +404,8 @@ class Controller:
                 self.decide_now.clear()
                 stale = time.time() - self.last_valid >= self.cfg["safety"]["stale_data_s"]
                 values = self.sensor_values()
-                readings, warnings = resolve_readings(self.cfg, values)
-                faults = self.check_inputs(values)
+                readings, warnings, unsafe = resolve_readings(self.cfg, values)
+                faults = self.check_inputs(values, unsafe)
                 if readings is None and not stale and not faults:
                     continue                  # nothing yet; keep the last command
                 t0 = time.time()
@@ -574,10 +581,10 @@ def make_app(ctl, cfg):
         try:
             if "solar_wm2" in j:
                 sv = j["solar_wm2"]
-                if sv in (None, "") or float(sv) <= 0:
-                    solar_to_auto = True          # blank or 0 -> hand solar back to live weather
+                if sv in (None, ""):
+                    solar_to_auto = True          # ONLY a blank box hands solar back to live weather
                 else:
-                    vals["solar_wm2"] = float(sv)
+                    vals["solar_wm2"] = float(sv)  # a typed number (including 0) is a manual hold
             if "clustering" in j:
                 vals["clustering"] = float(j["clustering"])
             if "lying" in j:
