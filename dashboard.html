@@ -53,7 +53,10 @@ tr.pick td{background:var(--hi);font-weight:600}
 .cell.has.cool{background:color-mix(in srgb,var(--good) 16%,var(--card));border-color:var(--good)}
 .cell.has.warm{background:color-mix(in srgb,var(--warn) 18%,var(--card));border-color:var(--warn)}
 .cell.has.hot{background:color-mix(in srgb,var(--bad) 18%,var(--card));border-color:var(--bad)}
-.foot{display:flex;justify-content:space-between;font-size:12px;color:var(--muted);border-top:3px solid var(--accent);padding-top:5px;margin-top:2px}
+.foot{font-size:12.5px;color:var(--muted);border-top:3px solid var(--accent);padding-top:6px;margin-top:4px}
+.foot .io{margin-top:3px}
+.foot .io:first-child{margin-top:0}
+.foot .io b{color:var(--ink);font-weight:600;display:inline-block;min-width:54px}
 .lead{text-align:center;font-size:11px;color:var(--muted);text-transform:uppercase;letter-spacing:.08em;margin:0 0 8px}
 .chat{max-height:240px;overflow:auto;display:flex;flex-direction:column;gap:7px;font-size:14px;margin-bottom:8px}
 .msg{padding:8px 10px;border-radius:8px;background:var(--bg);white-space:pre-wrap}
@@ -239,8 +242,10 @@ function drawBarn(s, d){
       : "no sensor data";
     return `<div class="side"><div class="top"><b>${esc(z.name)}</b><span class="fanbig" title="${fanTitle(fan)}">${fanLabel(fan)}</span></div>
       ${cells}
-      <div class="foot"><span class="lbl">Model output${tag}</span><span>fans ${fanLabel(fan)} · rise ${rise} · ${air}</span></div>
-      <div class="ins"><span class="lbl">Inputs</span> &nbsp;${inputs}</div></div>`;
+      <div class="foot">
+        <div class="io"><b>Output</b>fans ${fanLabel(fan)} · rise ${rise} · air ${air}${tag}</div>
+        <div class="io"><b>Inputs</b>${inputs}</div>
+      </div></div>`;
   }).join("");
   $("barn").innerHTML = `<div class="lead wide" style="grid-column:1/-1">fans</div>${html}<div class="lead wide" style="grid-column:1/-1">far end</div>`;
 }
