@@ -116,13 +116,17 @@ img.cam{width:100%;border-radius:9px;display:block;background:var(--bar);aspect-
     <div id="zones"></div>
   </section>
  
-  <!-- ASSISTANT + MANUAL OVERRIDE (operator controls) -->
+  <!-- MANUAL FAN OVERRIDE (operator control, not an LLM feature) -->
   <section class="card wide">
-    <h2>Assistant <span id="llmDot" class="dot"></span></h2>
-    <div class="lbl">Manual fan override</div>
+    <h2>Manual fan override</h2>
     <form id="ovrForm" style="margin-top:4px"><input id="ovrDuty" class="grow" type="number" min="0" max="100" placeholder="Fan %"><button class="on">Set</button><button type="button" id="ovrStop">Auto</button></form>
     <div class="err" id="ovrErr"></div>
-    <div id="goalNow" style="font-size:13px;margin:14px 0 10px"></div>
+  </section>
+ 
+  <!-- ASSISTANT -->
+  <section class="card wide">
+    <h2>Assistant <span id="llmDot" class="dot"></span></h2>
+    <div id="goalNow" style="font-size:13px;margin:0 0 10px"></div>
     <div class="lbl">Tell the barn something</div>
     <form id="goalForm" style="margin-top:4px"><input id="goal" class="grow" placeholder="e.g. milk prices are high, cool harder"><button>Send</button><button type="button" id="goalReset" title="Drop the custom goal and go back to the default">Default</button></form>
     <div class="lbl" id="goalMsg" style="margin-top:6px"></div>
@@ -267,7 +271,11 @@ async function refresh(){
     const n=new Date(); $("cH").value = s.manual.clock_hour ?? (n.getHours()+Math.round(n.getMinutes()/6)/10).toFixed(1);
     setupDone=true;
   }
-  if(!manTyped){ $("mS").value=s.manual.solar_wm2; $("mH").value=s.manual.clock_hour ?? ""; }
+  if(!manTyped){
+    if(s.weather_on && s.solar_auto){ $("mS").value=""; $("mS").placeholder=`auto (${s.manual.solar_wm2} W/m²)`; }
+    else { $("mS").value=s.manual.solar_wm2; $("mS").placeholder="auto"; }
+    $("mH").value=s.manual.clock_hour ?? "";
+  }
   quadsSel = s.manual.occupied_quadrants;
  
   // sensors
