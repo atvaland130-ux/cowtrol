@@ -30,6 +30,18 @@ def side_of(cfg, quadrant):
     return next(a["name"] for a in cfg["areas"] if quadrant in a["quadrants"])
  
  
+# Which quadrants physically touch each other, for borrowing a down sensor's reading from a NEARBY one.
+# Barn grid (fan end at top, far end at bottom): left column Q3/Q2/Q1, right column Q6/Q5/Q4.
+#   Q3 Q6
+#   Q2 Q5
+#   Q1 Q4
+# A neighbour across the aisle (e.g. Q1-Q4) counts as close. Override per-barn with cfg["quadrant_neighbours"].
+QUADRANT_NEIGHBOURS = {
+    "Q1": ["Q2", "Q4"], "Q2": ["Q1", "Q3", "Q5"], "Q3": ["Q2", "Q6"],
+    "Q4": ["Q1", "Q5"], "Q5": ["Q2", "Q4", "Q6"], "Q6": ["Q3", "Q5"],
+}
+ 
+ 
 def n_fans(cfg):
     return max(f for a in cfg["areas"] for f in a["fans"])
  
@@ -66,26 +78,36 @@ def resolve_readings(cfg, sensor_values):
     """Give every quadrant a temperature and humidity.
  
     sensor_values = {sensor id: (temp_c, rh)} for the sensors that are answering.
-    A quadrant whose sensor is not answering borrows the average of the working sensors on its side
-    (or of all working sensors if none on its side work).
-    Returns ({quadrant: {"temp_c", "rh", "sensor", "borrowed"}}, warnings), or (None, warnings) if none answer.
+    A quadrant whose sensor is not answering borrows the average of the working sensors in the quadrants
+    PHYSICALLY NEXT TO it (any side - a neighbour across the aisle is still close). If NONE of its immediate
+    neighbours are working, there is no nearby reading to trust, so the quadrant is reported as "unsafe"
+    (the caller fails the fans safe) even though a last-resort whole-barn average is filled in for display.
+    Neighbours come from cfg["quadrant_neighbours"] if set, else the built-in 2x3 barn grid below.
+    Returns ({quadrant: {...}}, warnings, unsafe_quadrants). If NO sensor answers at all, returns
+    (None, warnings, all_quadrants) so the caller fails safe rather than coasting on the last command.
     """
     qs = cfg["quadrant_sensors"]
+    nb = cfg.get("quadrant_neighbours", QUADRANT_NEIGHBOURS)
     up = {k: v for k, v in sensor_values.items() if v is not None}
     if not up:
-        return None, ["No sensor is answering"]
-    out, warnings = {}, []
+        return None, ["No sensor is answering"], list(qs)
+    out, warnings, unsafe = {}, [], []
     for q, sid in qs.items():
         if sid in up:
             out[q] = {"temp_c": float(up[sid][0]), "rh": float(up[sid][1]), "sensor": sid, "borrowed": False}
             continue
-        side = [qs[o] for o in qs if side_of(cfg, o) == side_of(cfg, q) and qs[o] in up]
-        src = sorted(set(side)) or sorted(up)
+        near = sorted({qs[n] for n in nb.get(q, []) if n in qs and qs[n] in up})   # working adjacent sensors
+        if near:                                   # at least one neighbour working -> borrow it
+            src = near
+            warnings.append(f"{q}: sensor {sid} is not answering, using the average of neighbouring sensor(s) "
+                            f"{', '.join(map(str, src))}")
+        else:                                      # no neighbour working -> nothing close to trust
+            src = sorted(up)
+            unsafe.append(q)
+            warnings.append(f"{q}: sensor {sid} down and no neighbouring sensor working -> zone not trustworthy")
         out[q] = {"temp_c": float(np.mean([up[i][0] for i in src])), "rh": float(np.mean([up[i][1] for i in src])),
                   "sensor": sid, "borrowed": True}
-        warnings.append(f"{q}: sensor {sid} is not answering, using the average of sensor(s) "
-                        f"{', '.join(map(str, src))}")
-    return out, warnings
+    return out, warnings, unsafe
  
  
 def reading_valid(cfg, temp_c, rh):
