@@ -5,6 +5,7 @@ The LLM never sets fan speed directly. It reads the operator's free text (anythi
 controller uses: the target for predicted body temperature rise and a minimum fan speed. Both are clamped to the
 limits in config.yaml -> goal -> limits, and the hard safety rules still apply afterwards."""
 import json
+import os
 import re
  
 import requests
@@ -14,11 +15,44 @@ from control import clamp_goal
  
 class LLM:
     def __init__(self, cfg):
-        self.host = cfg["llm"]["host"].rstrip("/")
-        self.model = cfg["llm"]["model"]
-        self.timeout = cfg["llm"]["timeout_s"]
+        lc = cfg["llm"]
+        self.provider = lc.get("provider", "ollama").lower()   # ollama (local, OpenAI-compatible) | anthropic (Claude API)
+        self.host = lc["host"].rstrip("/")
+        self.model = lc["model"]
+        self.timeout = lc["timeout_s"]
+        # Claude API key is read from an environment variable (NOT config.yaml, so it never lands in git).
+        self._key_env = lc.get("api_key_env", "ANTHROPIC_API_KEY")
+        self.api_key = os.environ.get(self._key_env, "").strip()
+        self._client = None
+ 
+    def _anthropic(self):
+        """Lazily build the official Anthropic client (so the import/key are only needed when provider=anthropic)."""
+        if self._client is None:
+            if not self.api_key:
+                raise RuntimeError(f"Claude API selected but ${self._key_env} is not set in the environment.")
+            try:
+                import anthropic
+            except ImportError as e:
+                raise RuntimeError("Claude API selected but the 'anthropic' package is not installed "
+                                   "(run: pip install anthropic).") from e
+            self._client = anthropic.Anthropic(api_key=self.api_key)
+        return self._client
+ 
+    def _chat_anthropic(self, messages):
+        """Call the Claude Messages API. Converts the OpenAI-style message list (system/user/assistant) into
+        Anthropic's top-level `system` + user/assistant `messages`."""
+        client = self._anthropic()
+        system = "\n\n".join(m["content"] for m in messages if m["role"] == "system")
+        convo = [{"role": m["role"], "content": m["content"]} for m in messages if m["role"] in ("user", "assistant")]
+        kwargs = {"model": self.model, "max_tokens": 1024, "messages": convo}
+        if system:
+            kwargs["system"] = system
+        resp = client.messages.create(**kwargs)
+        return "".join(getattr(b, "text", "") for b in resp.content if getattr(b, "type", None) == "text")
  
     def _chat(self, messages, temperature=0.2, schema=None):
+        if self.provider == "anthropic":
+            return self._chat_anthropic(messages)       # Claude follows the JSON instruction in the prompt; parsed by the caller
         body = {"model": self.model, "messages": messages, "temperature": temperature}
         if schema:
             body["response_format"] = {"type": "json_schema",
@@ -28,6 +62,8 @@ class LLM:
         return r.json()["choices"][0]["message"]["content"]
  
     def online(self):
+        if self.provider == "anthropic":
+            return bool(self.api_key)                   # key present = ready (no paid call just to light the dot)
         try:
             requests.get(f"{self.host}/v1/models", timeout=3).raise_for_status()
             return True
