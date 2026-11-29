@@ -176,9 +176,7 @@ safety_checks:
     enabled: false              # true once the camera is connected
     source: picamera2           # picamera2 (Pi camera module) or usb
     usb_index: 0
-    min_brightness: 15          # mean brightness 0-255 below this = blocked
-    min_similarity: 0.6         # similarity to the reference view below this = moved
-    reference_file: camera_reference.npy
+    min_brightness: 15          # mean brightness 0-255 below this = blocked (only camera health check; reference-picture check removed)
  
 # ---------------- Camera -> model inputs (vision_inputs.py) ----------------
 # Turns YOLO detections (standing/lying cows) into per-zone occupied quadrants, clustering
@@ -221,12 +219,13 @@ loop:
 dashboard:
   port: 8000                # open http://<pi-hostname>.local:8000 from your laptop/phone
  
-# LM Studio on your laptop: Developer tab -> Start Server, enable "Serve on Local Network".
-# Host = laptop's IP on the hotspot (changes per connection; also editable from the dashboard).
+# LLM: local Ollama on the Pi, OR the Claude API. provider picks which.
 llm:
-  host: http://localhost:11434   # local Ollama on the Pi (OpenAI-compatible API at /v1)
-  model: qwen2.5:0.5b            # fastest tiny model for the Pi 4 CPU; `ollama pull qwen2.5:0.5b`
-  timeout_s: 300                 # Pi CPU is slow, esp. the first (cold) call; give it room
+  provider: anthropic            # anthropic = Claude API | ollama = local model on the Pi
+  api_key_env: ANTHROPIC_API_KEY # env var holding the Claude key (export it on the Pi; NEVER put the key in this file)
+  host: http://localhost:11434   # local Ollama (OpenAI-compatible API at /v1); ignored when provider: anthropic
+  model: claude-haiku-5-5        # Claude: claude-haiku-5-5 (cheap/fast) or claude-sonnet-5-5. For ollama: qwen2.5:0.5b
+  timeout_s: 300                 # Pi CPU is slow for ollama; Claude ignores this
   history: 10               # recent decisions the LLM sees
  
 guidelines:
