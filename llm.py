@@ -156,9 +156,10 @@ How decisions are made, for each zone (one side of the barn: 3 quadrants, 2 fans
    The goal comes from the operator's message via the LLM ("goal" in the log, with its reason).
    "ml_duty_pct" is that choice; "rise_fan_off_c" / "rise_fan_max_c" show the rise with fans off and at 100%.
    If no speed reaches the target ("target_reached": false) the fans run at 100%.
-5. Hard safety rules then override if needed ("fan_duty_pct" is the final value): ambient THI >= {sf['emergency_thi']} -> 100%;
-   ambient THI >= {sf['stress_onset_thi']} -> at least {sf['min_air_speed_m_s']} m/s; no valid readings for
-   {sf['stale_data_s']} s -> 100%; input faults -> 100%. Overrides are listed in "overrides".
+   There is NO THI thermostat: the controller is model-only, so do not say fans turn on at any THI threshold.
+5. Only HARDWARE fail-safes can override the model ("fan_duty_pct" is the final value): no valid sensor readings
+   for {sf['stale_data_s']} s -> 100%, or an input fault (a sensor with no trustworthy neighbour, a blocked
+   camera) -> 100%. These protect against broken equipment, not heat. Overrides are listed in "overrides".
 "standing_flag": fewer cows lying than real cows did at that THI, a sign of heat stress.
 "air_speed_measured": false means the air speed table for those quadrants is still a placeholder.
  
