@@ -13,7 +13,7 @@ header{display:flex;flex-wrap:wrap;gap:8px 16px;align-items:center;justify-conte
 h1{font-size:18px;margin:0;display:flex;align-items:center;gap:10px}
 .tag{font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.05em;color:var(--accent);border:1px solid var(--accent);border-radius:999px;padding:2px 8px}
 .sub{color:var(--muted);font-size:13px}
-main{display:grid;gap:14px;padding:16px;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));max-width:1180px;margin:0 auto}
+main{display:grid;gap:14px;padding:16px;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));max-width:1180px;margin:0 auto;align-items:start}
 .card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:16px;min-width:0}
 .card h2{font-size:12px;text-transform:uppercase;letter-spacing:.05em;color:var(--muted);margin:0 0 12px}
 .wide{grid-column:1/-1}
@@ -76,7 +76,7 @@ img.cam{width:100%;border-radius:9px;display:block;background:var(--bar);aspect-
 <body>
 <header>
   <h1>Cowtrol</h1>
-  <div class="sub" id="meta">connecting…</div>
+  <div class="sub" id="meta"></div>
 </header>
 <main>
   <section class="alert" id="faultBox" style="display:none" role="alert">
@@ -135,26 +135,6 @@ img.cam{width:100%;border-radius:9px;display:block;background:var(--bar);aspect-
     <form id="askForm"><input id="ask" class="grow" placeholder="Why did the fans speed up?"><button>Ask</button></form>
   </section>
  
-  <!-- INPUTS (solar + clock; camera feeds the rest) -->
-  <section class="card">
-    <h2>Inputs</h2>
-    <form id="manForm" class="fields" style="margin-top:8px">
-      <label>Solar (W/m²)<input id="mS" inputmode="decimal" placeholder="auto"></label>
-      <label>Clock (0–23.9)<input id="mH" inputmode="decimal" placeholder="real time"></label>
-      <button>Apply</button>
-    </form>
-    <div class="err" id="manErr"></div>
-    <div class="lbl" id="solarNow" style="margin-top:6px"></div>
-    <div class="lbl" id="clockNow" style="margin-top:6px"></div>
-    <div id="simBox" style="display:none;margin-top:10px">
-      <div class="lbl">Test faults (simulation)</div>
-      <div class="btns">
-        <button type="button" data-sen="out_of_range">Sensor out</button><button type="button" data-sen="flatline">Flatline</button><button type="button" data-sen="silent">Silent</button><button type="button" data-sen="ok">Sensor OK</button>
-        <button type="button" data-bump="8">Heat +8°</button><button type="button" data-bump="-8">Cool −8°</button>
-      </div>
-    </div>
-  </section>
- 
   <!-- CHECK INPUTS vs OUTPUTS -->
   <section class="card wide">
     <h2>Check inputs against outputs</h2>
@@ -189,7 +169,23 @@ img.cam{width:100%;border-radius:9px;display:block;background:var(--bar);aspect-
   <!-- DEMO (presentation: sensor dropout + failsafe) -->
   <section class="card wide">
     <h2>Demo</h2>
-    <div class="lbl" style="margin-top:4px">Cut out a sensor</div>
+    <div class="lbl" style="margin-top:4px">Inputs</div>
+    <form id="manForm" class="fields" style="margin-top:6px">
+      <label>Solar (W/m²)<input id="mS" inputmode="decimal" placeholder="auto"></label>
+      <label>Clock (0–23.9)<input id="mH" inputmode="decimal" placeholder="real time"></label>
+      <button>Apply</button>
+    </form>
+    <div class="err" id="manErr"></div>
+    <div class="lbl" id="solarNow" style="margin-top:6px"></div>
+    <div class="lbl" id="clockNow" style="margin-top:6px"></div>
+    <div id="simBox" style="display:none;margin-top:10px">
+      <div class="lbl">Test faults (simulation)</div>
+      <div class="btns">
+        <button type="button" data-sen="out_of_range">Sensor out</button><button type="button" data-sen="flatline">Flatline</button><button type="button" data-sen="silent">Silent</button><button type="button" data-sen="ok">Sensor OK</button>
+        <button type="button" data-bump="8">Heat +8°</button><button type="button" data-bump="-8">Cool −8°</button>
+      </div>
+    </div>
+    <div class="lbl" style="margin-top:14px">Cut out a sensor</div>
     <div class="btns" id="demoDropBtns" style="margin-top:6px"></div>
     <div class="lbl" style="margin-top:14px">Failsafe</div>
     <div class="btns" style="margin-top:6px">
@@ -217,7 +213,7 @@ const band = r => r==null ? "" : r < 0.10 ? "cool" : r < 0.20 ? "warm" : "hot";
 // the real PWM duty is kept in each number's tooltip and is what the controller actually commands.
 const FAN_FLOOR = 35, FAN_SAT = 75;
 const effort = d => d==null ? null : Math.max(0, Math.min(100, Math.round((d - FAN_FLOOR) / (FAN_SAT - FAN_FLOOR) * 100)));
-const fanLabel = d => d==null ? "–" : d <= 0 ? "Off" : effort(d) + "%";
+const fanLabel = d => d==null ? "–" : d <= 0 ? "Off" : effort(d) <= 0 ? "Min" : effort(d) + "%";
 const fanTitle = d => d==null ? "" : `actual ${d.toFixed(0)}% duty`;
 const goalDir = t => t < 0.15 ? "cooling harder" : t > 0.15 ? "saving energy" : "balanced";
 let hostTyped=false, setupDone=false, manTyped=false, quadsSel=[];
@@ -269,8 +265,7 @@ async function refresh(){
   try { s = await (await fetch("/api/state")).json(); } catch(e){ $("meta").textContent="Pi unreachable"; return; }
   if(s.server_clock){ $("mH").placeholder = `real time (${s.server_clock})`;
     $("clockNow").textContent = `Pi clock now: ${s.server_clock}`; }
-  const last0 = s.decisions[s.decisions.length-1];
-  $("meta").textContent = `${s.model} · safety ${last0 ? last0.safety_status : "–"}`;
+  $("meta").textContent = "";
   $("llmDot").style.background = s.llm_online ? "var(--good)" : "var(--bad)";
   if(!hostTyped) $("host").value = s.llm_host || "";
   const cam = s.camera_inputs;
@@ -282,7 +277,7 @@ async function refresh(){
   if(!manTyped){ $("mS").value=s.manual.solar_wm2; $("mH").value=s.manual.clock_hour ?? ""; }
   if(s.weather_on){ $("solarNow").textContent = s.solar_auto
       ? `Solar: auto from live weather (${s.manual.solar_wm2} W/m²)`
-      : `Solar: manual hold — enter 0 to resume auto`; }
+      : `Solar: manual hold — leave blank to resume auto`; }
   quadsSel = s.manual.occupied_quadrants;
  
   // sensors
