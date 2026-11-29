@@ -136,28 +136,6 @@ def rise_table(model, cfg, amap, temp_c, rh, z, duties=None):
     return {"duty": duties, "air_speed": v, "rise": rise, **parts}
  
  
-def required_air_floor(s, thi):
-    """Minimum air speed the safety rule demands at this THI.
- 
-    Lever A: instead of jumping straight to min_air_speed_m_s the instant THI
-    crosses stress_onset_thi, the required floor ramps linearly from
-    floor_start_m_s at stress_onset_thi up to the full min_air_speed_m_s at
-    ramp_full_thi. That turns the old 0 -> 61% cliff into a smooth 35 -> 61%
-    sweep across the onset band. If ramp_full_thi / floor_start_m_s are not set
-    (or ramp_full_thi <= stress_onset_thi), it falls back to the old hard step.
-    """
-    full = s["min_air_speed_m_s"]
-    start = s.get("floor_start_m_s", full)
-    onset = s["stress_onset_thi"]
-    top = s.get("ramp_full_thi", onset)
-    if top <= onset or start >= full:
-        return full                                        # unconfigured -> old hard step
-    if thi >= top:
-        return full
-    frac = (thi - onset) / (top - onset)
-    return start + (full - start) * frac
- 
- 
 def proportional_index(cfg, tab, goal=None):
     """Smart-proportional fan pick: map the fans-off predicted rise (the heat demand) to a target air
     speed, then use the measured air-speed curve to find the fan % that delivers it - so a weak-airflow
@@ -196,41 +174,23 @@ def proportional_index(cfg, tab, goal=None):
  
  
 def decide_area(model, cfg, amap, area, temp_c, rh, z, goal):
-    s = cfg["safety"]
     tab = rise_table(model, cfg, amap, temp_c, rh, z)
     thi = float(tab["thi_ambient"][0])
     overrides, last = [], len(tab["duty"]) - 1
  
-    # 4. the model's fan pick: optimizer (lowest fan whose predicted rise is under target) OR
-    #    proportional (fan set in proportion to the predicted rise). Safety rules apply after either.
+    # The fan pick is the MODEL's alone: optimizer (lowest fan whose predicted rise is under target) OR
+    # proportional (fan set in proportion to the predicted rise). There is no THI-thermostat backstop here -
+    # the controller is model-only. (Hardware fail-safes - no data, input fault, no trustworthy sensor - are
+    # applied separately in controller.apply_safeguards and always stay on.)
     if cfg.get("control", {}).get("mode", "optimizer") == "proportional":
         ml_i = proportional_index(cfg, tab, goal)
     else:
         allowed = tab["duty"] >= goal["min_duty_pct"] - 1e-9
         ok = allowed & (tab["rise"] <= goal["target_rise_c"])
         ml_i = int(np.argmax(ok)) if ok.any() else last
-    rules = "all"
     if not z["cows_present"]:                      # nobody to cool
-        ml_i, rules = 0, cfg.get("empty_zone", {}).get("thi_rules", "none")
+        ml_i = 0
     i = ml_i
- 
-    # 5. hard safety rules (set safety.enabled: false to disable the THI backstop for model-only tests/demos)
-    safety_on = s.get("enabled", True)
-    if safety_on and rules == "all" and thi >= s["stress_onset_thi"]:
-        floor = required_air_floor(s, thi)                 # ramps with THI (lever A), or a hard step if unconfigured
-        enough = tab["air_speed"] >= floor - 1e-9
-        if not enough.any():
-            if i != last:
-                overrides.append(f"THI {thi:.1f} >= {s['stress_onset_thi']}: fans cannot reach "
-                                 f"{floor:.2f} m/s in zone {area['name']}, running 100%")
-            i = last
-        elif not enough[i]:
-            i = int(np.argmax(enough))
-            overrides.append(f"THI {thi:.1f} >= {s['stress_onset_thi']}: air speed raised to the "
-                             f"{floor:.2f} m/s minimum for this THI")
-    if safety_on and rules in ("all", "emergency") and thi >= s["emergency_thi"] and tab["duty"][i] < 100:
-        i = last
-        overrides.append(f"THI {thi:.1f} >= {s['emergency_thi']} (emergency): fans forced to 100%")
  
     warnings = []
     flag = model.standing_flag(thi, z["lying"]) if z["cows_present"] else None
