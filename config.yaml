@@ -63,15 +63,15 @@ weather:
 # 4 fans stacked 2x2 on the end wall. Each zone is one side: its 2 fans (top and bottom) always run at the same
 # speed and blow down its 3 quadrants. Arduino pins: fan 1 = 9, fan 2 = 10, fan 3 = 11, fan 4 = 3.
 # Air speed AND THI for a zone = the average over the quadrants that have cows in them
-# (all 3 if the zone has no cows reported).
+# (all 3 if the zone has no cows reported). A side with no cows turns its fans off.
 areas:
   - {name: left,  fans: [3, 4], quadrants: [Q1, Q2, Q3], fan_label: "1+2"}
   - {name: right, fans: [1, 2], quadrants: [Q4, Q5, Q6], fan_label: "3+4"}
  
 # Temperature/humidity sensor in each quadrant (the number the Arduino reports). A quadrant whose sensor is not
-# answering uses the average of the working sensors on its side (or of all working sensors if none on its side).
-# One sensor per quadrant (6 SHT45s behind the TCA9548A mux; sensor id = mux channel + 1). A failed/silent
-# sensor borrows its side's average, so flaky wiring degrades gracefully.
+# answering borrows the average of the WORKING sensors physically next to it (any side). If none of its
+# neighbours work, that quadrant has no trustworthy reading and the fans fail safe to 100%.
+# One sensor per quadrant (6 SHT45s behind the TCA9548A mux; sensor id = mux channel + 1).
 quadrant_sensors: {Q1: 3, Q2: 2, Q3: 1, Q4: 6, Q5: 5, Q6: 4}   # Alex's wiring 2026-11-17: sensor id -> quadrant (ch0->Q3, ch1->Q2, ch2->Q1, ch5->Q6, ch6->Q5, ch7->Q4)
 # For bench testing with ONE sensor for the whole barn, swap in:
 # quadrant_sensors: {Q1: 1, Q2: 1, Q3: 1, Q4: 1, Q5: 1, Q6: 1}
@@ -86,10 +86,6 @@ sensor_offsets:
   4: {temp_c: -0.07, rh_pct: -2.95}   # mux ch 5
   5: {temp_c: -0.11, rh_pct: -1.41}   # mux ch 6
   6: {temp_c: -0.08, rh_pct: -2.35}   # mux ch 7
- 
-# A side with no cows (camera / manual inputs) turns its fans off. Input faults still force 100 %.
-empty_zone:
-  thi_rules: none               # none = off at any THI | emergency = still 100 % at emergency_thi | all = keep every THI rule
  
 fans:
   min_duty_pct: 35              # real fan cut-in from the airflow measurements (must match MIN_DUTY in the Arduino sketch)
@@ -107,7 +103,7 @@ airspeed_map:
 #                      measured airspeed_map). Preventative + smooth, and it ramps across a wide range of
 #                      THI / clustering / lying / time; it runs more fan energy because it cools earlier.
 #                      Both laws agree at the ends (floor when cool, full at the stress line); they differ
-#                      only in the middle. Hard safety rules still apply on top of either law.
+#                      only in the middle. The fan speed is the MODEL's alone - there is no THI thermostat.
 control:
   mode: proportional            # optimizer | proportional
   proportional:
@@ -120,7 +116,7 @@ control:
 # ---------------- Operator goal ----------------
 # The fan runs at the LOWEST speed that keeps the predicted body temperature rise under target_rise_c,
 # and never below min_duty_pct. The LLM turns free text ("milk prices are high") into these two numbers,
-# within the limits below; they can also be typed in on the dashboard. Safety rules still win.
+# within the limits below; they can also be typed in on the dashboard.
 goal:
   default:
     # target_rise_c is anchored to published core-body-temperature values:
@@ -143,22 +139,18 @@ goal:
   baseline_c: 38.6              # thermoneutral core temp (Idris et al. 2021; Galan et al. 2018)
   stress_threshold_c: 38.8      # heat-stress core temp on MmCows (Alvi et al. 2026)
  
-# ---------------- Hard safety rules (applied AFTER the model; they always win) ----------------
+# ---------------- Hard safety rules (applied AFTER the model) ----------------
+# This controller is MODEL-ONLY: there is no THI thermostat. The only things that can override the model are
+# hardware fail-safes, triggered by equipment problems, never by temperature.
 safety:
-  enabled: false              # false = disable the hard safety overrides (THI ramp + emergency, and the
-                              #         sensor-fault / out-of-range -> 100% failsafe) so the model's raw decision
-                              #         drives the fans. The "no sensor data at all" guard stays on (the model
-                              #         needs a temperature to run). BENCH/DEMO ONLY - never run real cows off.
-  emergency_thi: 80           # ambient THI >= this -> fans 100% (UMN Extension "moderate-severe")
-  stress_onset_thi: 68        # ambient THI >= this -> air-speed floor applies (Penn State, UMN)
-  min_air_speed_m_s: 1.56     # 3.5 mph, low end of Penn State's preferred 3.5-5 mph (floor at ramp_full_thi)
-  # Lever A: ramp the floor up across the onset band instead of a hard step at stress_onset_thi.
-  # Required floor rises linearly from floor_start_m_s @ stress_onset_thi to min_air_speed_m_s @ ramp_full_thi.
-  # Set ramp_full_thi == stress_onset_thi (or floor_start_m_s == min_air_speed_m_s) to restore the old hard step.
-  floor_start_m_s: 0.7        # floor demanded right at stress_onset_thi (~35% fans in the measured map)
-  ramp_full_thi: 78           # THI at which the full min_air_speed_m_s floor is required
-  stale_data_s: 120           # no valid readings this long -> fans 100%
-  valid_temp_c: [-40, 80]     # DHT20 rated range; a reading outside is a sensor fault (fans 100%)
+  enabled: false              # false = the model's decision drives the fans. The per-sensor quality faults
+                              #         (out of range, stuck, drift) are detected and shown on the dashboard
+                              #         but do NOT force the fans. The always-on hardware fail-safes below still
+                              #         apply: no data from any sensor, a sensor with no trustworthy neighbour,
+                              #         or the Pi/Arduino going silent -> fans 100%.
+                              #         BENCH/DEMO ONLY; a production barn would set this true.
+  stale_data_s: 120           # no valid readings from ANY sensor this long -> fans 100% (always on; the model needs a temperature)
+  valid_temp_c: [-40, 80]     # a reading outside this range is a sensor out-of-range fault
   valid_rh_pct: [0, 100]
  
 # ---------------- FMEA safeguards (safety.py) ----------------
@@ -166,12 +158,12 @@ safety_checks:
   override:                     # Alt 1: manual fan control from the dashboard
     max_minutes: 60             # override ends by itself after this long
     revoke_thi: 72              # ...or at once when any area's ambient THI reaches this (mild heat stress onset)
-  sensors:                      # Alt 2: checked every control loop; any fault -> fans 100% + dashboard alert
-    no_reading_s: 120           # no reading for this long
+  sensors:                      # Alt 2: checked every control loop; flagged on the dashboard (and -> fans 100% when safety.enabled is true)
+    no_reading_s: 120           # no reading for this long (offline)
     flatline_minutes: 10        # temperature AND humidity both unchanged for this long...
-    flatline_temp_c: 0.05       #   ...i.e. moved less than this
+    flatline_temp_c: 0.05       #   ...i.e. moved less than this (stuck)
     flatline_rh_pct: 0.2
-    max_dev_from_median_c: 20.0  # more than this from the median of the other sensors (needs 3+ sensors)
+    max_dev_from_median_c: 20.0  # more than this from the median of the other sensors (drift; needs 3+ sensors)
   camera:
     enabled: false              # true once the camera is connected
     source: picamera2           # picamera2 (Pi camera module) or usb
@@ -185,7 +177,8 @@ safety_checks:
 # the final camera position. Run calibrate_vision.py after mounting to set them.
 vision:
   enabled: true                 # true once mounted + calibrated
-  smooth_window_s: 0
+  smooth_window_s: 0            # rolling-average window (s) for clustering/lying. 0 = instant (reacts every loop);
+                                # 1800 = 30 min; 3600 = 1 hr (matches the model's lying_1h/cluster_1h training)
   model_path: best.pt           # fine-tuned weights on the Pi
   conf: 0.65                     # detection threshold (match what looked right in demo.py)
   imgsz: 320
@@ -205,7 +198,7 @@ vision:
     Q6: [277, 13]
   # The barn floor's 4 corners IN THE IMAGE (pixels), order [near-left, near-right, far-right, far-left];
   # NEAR = row closest to the fans (Q1/Q4), LEFT = the Q1-Q3 side. PLACEHOLDER = whole 640x480 frame,
-  # axis-aligned - REPLACE after mounting using calibrate_vision.py.
+  # axis-aligned - REPLACE after mounting using calibrate_vision.py (only affects clustering distances).
   floor_quad_px: [[0, 480], [640, 480], [640, 0], [0, 0]]
   barn_wh_m: [0.4572, 0.762]    # model barn floor [width (left-right), length (near-far)] m = 18 x 30 in
   quadrant_grid:                # which quadrant each (column, row) cell is; matches `areas`
@@ -213,7 +206,7 @@ vision:
     right: {near: Q4, mid: Q5, far: Q6}
  
 loop:
-  decision_interval_s: 5   # sensor readings are averaged over this window
+  decision_interval_s: 5   # how often the controller decides (sensor readings are averaged over this window)
   log_csv: logs/decisions.csv
   log_jsonl: logs/decisions.jsonl   # full records
  
