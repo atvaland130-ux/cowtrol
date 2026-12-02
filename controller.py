@@ -134,7 +134,7 @@ def log(rec, cfg):
     areas.update({a["area"]: a for a in rec["areas"]})
     g = rec["goal"]
     row = {"timestamp": rec["timestamp"], "target_rise_c": g["target_rise_c"], "min_duty_pct": g["min_duty_pct"],
-           "goal_note": g.get("note")}
+           "priority": g.get("priority"), "goal_note": g.get("note")}
     for name, a in areas.items():
         for k in ("sensor", "sensor_borrowed", "temp_c", "rh", "thi_ambient", "solar_wm2", "clustering", "lying",
                   "hour", "cows_present", "fan_duty_pct", "ml_duty_pct", "air_speed_m_s", "air_speed_effect", "solar_effect",
@@ -213,11 +213,11 @@ class Controller:
             except Exception as e:
                 print(f"[vision] disabled: {e}")   # missing model/opencv/ultralytics -> fall back to manual
  
-    def set_goal(self, target_rise_c, min_duty_pct, note, source):
-        g = {**clamp_goal(self.cfg, target_rise_c, min_duty_pct), "note": note, "source": source}
+    def set_goal(self, target_rise_c, min_duty_pct, note, source, priority=None):
+        g = {**clamp_goal(self.cfg, target_rise_c, min_duty_pct, priority), "note": note, "source": source}
         with self.lock:
             self.goal = g
-        self.event(f"Goal -> rise under {g['target_rise_c']} C, fans at least {g['min_duty_pct']:.0f}% ({note})")
+        self.event(f"Goal -> rise under {g['target_rise_c']} C, fans at least {g['min_duty_pct']:.0f}%, {g['priority']} first ({note})")
         self.decide_now.set()
         return g
  
@@ -543,9 +543,11 @@ def make_app(ctl, cfg):
             t, d = float(j["target_rise_c"]), float(j.get("min_duty_pct", 0))
         except (KeyError, TypeError, ValueError):
             return jsonify(error="Enter numbers for the target and minimum fan speed."), 400
+        pr = j.get("priority")
         if j.get("reset"):
             t, d = cfg["goal"]["default"]["target_rise_c"], cfg["goal"]["default"]["min_duty_pct"]
-        return jsonify(ctl.set_goal(t, d, "default" if j.get("reset") else "set by hand", "manual"))
+            pr = cfg["goal"]["default"].get("priority")
+        return jsonify(ctl.set_goal(t, d, "default" if j.get("reset") else "set by hand", "manual", pr))
  
     @app.post("/api/goal")                 # free text -> LLM -> clamped numbers
     def goal():
@@ -557,13 +559,14 @@ def make_app(ctl, cfg):
             out = llm.set_goal(text, cfg, current, last)
         except Exception as e:
             return jsonify(error=f"LLM unavailable or invalid output: {e}"), 502
-        g = ctl.set_goal(out["target_rise_c"], out["min_duty_pct"], f"LLM: \"{text}\" -> {out['reason']}", "llm")
+        g = ctl.set_goal(out["target_rise_c"], out["min_duty_pct"], f"LLM: \"{text}\" -> {out['reason']}", "llm",
+                         out.get("priority"))
         return jsonify({**g, "reason": out["reason"], "clamped": out["clamped"]})
  
     @app.post("/api/goal/reset")           # drop any operator/LLM goal, go back to config default
     def goal_reset():
         d = cfg["goal"]["default"]
-        g = ctl.set_goal(d["target_rise_c"], d.get("min_duty_pct", 0), "default", "config")
+        g = ctl.set_goal(d["target_rise_c"], d.get("min_duty_pct", 0), "default", "config", d.get("priority"))
         return jsonify({**g, "reason": "back to default", "clamped": False})
  
     @app.post("/api/ask/clear")            # forget the assistant chat so far
@@ -630,7 +633,7 @@ def make_app(ctl, cfg):
             temp, rh = float(j["temp_c"]), float(j["rh"])
             z = {"clustering": float(j["clustering"]), "lying": float(j["lying"]),
                  "solar_wm2": float(j["solar_wm2"]), "cows_present": True, "hour": float(j["hour"])}
-            goal = clamp_goal(cfg, float(j["target_rise_c"]), float(j.get("min_duty_pct", 0)))
+            goal = clamp_goal(cfg, float(j["target_rise_c"]), float(j.get("min_duty_pct", 0)), j.get("priority"))
         except (KeyError, TypeError, ValueError):
             return jsonify(error="Enter a number in every box."), 400
         area = next((a for a in cfg["areas"] if a["name"] == j.get("area")), cfg["areas"][0])
@@ -769,6 +772,7 @@ def main():
  
 if __name__ == "__main__":
     main()
+ 
  
  
  
