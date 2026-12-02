@@ -180,9 +180,11 @@ def proportional_index(cfg, tab, goal=None):
     if raw >= 1.0:                                         # herd at/above target: go past target_air_full_m_s
         top = float(np.max(tab["duty"]))
         priority = (goal or {}).get("priority", cfg["goal"]["default"].get("priority", "welfare"))
-        if priority == "energy":                           # energy: ramp the rest of the way over energy_ramp_c
-            over = max(float(p.get("energy_ramp_c", 0.05)), 1e-6)
-            x = min(max((demand - r_hi) / over, 0.0), 1.0)
+        if priority == "energy":                           # energy: ramp the rest of the way, reaching full at
+            g = cfg["goal"]                                # the heat-stress onset (38.8 - 38.6 = 0.20 C), or
+            onset = float(g.get("stress_threshold_c", 38.8)) - float(g.get("baseline_c", 38.6))
+            full_at = max(onset, r_hi + 0.05)              # 0.05 C past the target if the target is past onset
+            x = min(max((demand - r_hi) / (full_at - r_hi), 0.0), 1.0)
             duty = duty + x * (top - duty)
         else:                                              # welfare (default): all available cooling at once
             duty = top
