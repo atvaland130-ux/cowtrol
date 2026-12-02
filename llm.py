@@ -71,11 +71,12 @@ class LLM:
             return False
  
     def set_goal(self, text, cfg, current, last_decision=None):
-        """Free text -> {"target_rise_c", "min_duty_pct", "reason", "clamped"}. Raises ValueError on bad output."""
+        """Free text -> {"target_rise_c", "min_duty_pct", "priority", "reason", "clamped"}. Raises ValueError on bad output."""
         lim, dft = cfg["goal"]["limits"], cfg["goal"]["default"]
         schema = {"type": "object", "additionalProperties": False,
-                  "required": ["target_rise_c", "min_duty_pct", "reason"],
+                  "required": ["target_rise_c", "min_duty_pct", "priority", "reason"],
                   "properties": {"target_rise_c": {"type": "number"}, "min_duty_pct": {"type": "number"},
+                                 "priority": {"type": "string", "enum": ["welfare", "energy"]},
                                  "reason": {"type": "string"}}}
         now = ""
         if last_decision and last_decision.get("areas"):
@@ -94,11 +95,14 @@ Choose:
   Around 0.25-0.4: save energy or money when cows can tolerate it.
 - min_duty_pct, between {lim['min_duty_pct'][0]} and {lim['min_duty_pct'][1]}. Normally 0. Raise it only if the
   operator asks for a guaranteed airflow (e.g. "keep the fans on", flies, odour, visitors).
+- priority, "welfare" or "energy": what the fans do once cows reach the target. "welfare" (default) = fans go
+  straight to full speed. "energy" = fans ramp up more gently past the target, saving power but allowing a
+  little more heat stress. Pick "energy" only when the operator stresses cost/power; otherwise "welfare".
 Background: heat stress lowers milk yield and fertility; cooling costs electricity. Weigh the operator's
 situation (prices, costs, herd condition, weather plans) and pick numbers that serve it, even if not "optimal".
-The current goal is target_rise_c {current['target_rise_c']}, min_duty_pct {current['min_duty_pct']}. Change only
+The current goal is target_rise_c {current['target_rise_c']}, min_duty_pct {current['min_duty_pct']}, priority {current.get('priority', dft.get('priority', 'welfare'))}. Change only
 what the message calls for. {now}
-Reply with JSON only: {{"target_rise_c": ..., "min_duty_pct": ..., "reason": "<one short sentence>"}}"""
+Reply with JSON only: {{"target_rise_c": ..., "min_duty_pct": ..., "priority": "welfare" or "energy", "reason": "<one short sentence>"}}"""
         raw = self._chat([{"role": "system", "content": system}, {"role": "user", "content": text}],
                          temperature=0, schema=schema)
         m = re.search(r"\{.*\}", raw, re.S)
@@ -107,7 +111,8 @@ Reply with JSON only: {{"target_rise_c": ..., "min_duty_pct": ..., "reason": "<o
             t, d = float(out["target_rise_c"]), float(out["min_duty_pct"])
         except (KeyError, TypeError, ValueError):
             raise ValueError(f"LLM returned an invalid goal: {out!r}")
-        goal = clamp_goal(cfg, t, d)                          # structured-action check: limits always hold
+        pr = out.get("priority") or current.get("priority")
+        goal = clamp_goal(cfg, t, d, pr)                      # structured-action check: limits always hold
         goal["clamped"] = (goal["target_rise_c"], goal["min_duty_pct"]) != (round(t, 3), round(d, 1))
         goal["reason"] = str(out.get("reason", ""))[:300]
         return goal
@@ -154,6 +159,8 @@ How decisions are made, for each zone (one side of the barn: 3 quadrants, 2 fans
    of day: body temperature has a daily rhythm, highest in the evening). It predicts the zone's AVERAGE cow.
 4. The fans run at the LOWEST speed, not below the goal's min_duty_pct, that keeps rise_c under target_rise_c.
    The goal comes from the operator's message via the LLM ("goal" in the log, with its reason).
+   Proportional mode: fans ramp up with the predicted rise; once it reaches the target, goal "priority"
+   "welfare" sends fans straight to full, "energy" ramps them to full more gently.
    "ml_duty_pct" is that choice; "rise_fan_off_c" / "rise_fan_max_c" show the rise with fans off and at 100%.
    If no speed reaches the target ("target_reached": false) the fans run at 100%.
    There is NO THI thermostat: the controller is model-only, so do not say fans turn on at any THI threshold.
@@ -172,4 +179,5 @@ RECENT DECISIONS (oldest first)
 {json.dumps(decisions, indent=1)}"""
         msgs = [{"role": "system", "content": system}, *history, {"role": "user", "content": question}]
         return self._chat(msgs, temperature=0.3)
+ 
  
