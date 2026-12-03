@@ -194,14 +194,22 @@ class Controller:
         self._hw_forced = False       # set when a sensor has no trustworthy neighbour -> forces fail-safe
         self._cam_blocked = False      # set when the camera is enabled but can't see (blocked/dark/no image) -> forces fail-safe
         self.camera, self.camera_status = None, {"enabled": False}
+        self._cam_from_vision = False
         cam_cfg = cfg["safety_checks"]["camera"]
+        vision_on = bool(cfg.get("vision", {}).get("enabled")) and not isinstance(link, SimLink)
         if isinstance(link, SimLink) or cam_cfg["enabled"]:
-            try:
-                from camera import Camera, SimCamera
-                self.camera = SimCamera(cfg) if isinstance(link, SimLink) else Camera(cfg)
+            if vision_on:
+                # The model's vision owns the single USB camera; the health check reads ITS frames instead of
+                # opening a second handle. Two openers on one USB cam = neither gets frames (broke detection).
+                self._cam_from_vision = True
                 self.camera_status = {"enabled": True}
-            except Exception as e:                    # camera enabled but not working = a fault
-                self.camera_status = {"enabled": True, "error": f"camera not available: {e}"}
+            else:
+                try:
+                    from camera import Camera, SimCamera
+                    self.camera = SimCamera(cfg) if isinstance(link, SimLink) else Camera(cfg)
+                    self.camera_status = {"enabled": True}
+                except Exception as e:                    # camera enabled but not working = a fault
+                    self.camera_status = {"enabled": True, "error": f"camera not available: {e}"}
  
         # Camera -> model inputs (vision_inputs.py). Off unless config vision.enabled; when on it
         # owns the USB camera (the dashboard live view then reads frames from it).
@@ -310,21 +318,24 @@ class Controller:
         faults += [f"No trustworthy sensor near {q} (its whole side is down)" for q in unsafe]
         cam_blocked = False
         if self.camera_status.get("enabled"):
-            if self.camera is None:
-                faults.append(self.camera_status["error"])
-                cam_blocked = True
-            else:
-                try:
+            try:
+                if self._cam_from_vision:          # read the model's vision frame (single camera owner)
+                    frame = self.vision.source.frame() if self.vision else None
+                elif self.camera is None:
+                    frame = None
+                else:
                     frame = self.camera.frame()
-                    why, bright = ("camera returned no image", 0.0) if frame is None else \
-                        camera_health(frame, self.cfg)
-                    self.camera_status.update(brightness=round(bright, 1), fault=why)
-                    if why:
-                        faults.append(why[0].upper() + why[1:])
-                        cam_blocked = True       # blocked/too-dark/no image: can't trust occupancy -> fail safe
-                except Exception as e:
-                    faults.append(f"Camera error: {e}")
-                    cam_blocked = True
+                if frame is None:
+                    why, bright = (self.camera_status.get("error") or "camera returned no image"), 0.0
+                else:
+                    why, bright = camera_health(frame, self.cfg)
+                self.camera_status.update(brightness=round(bright, 1), fault=why)
+                if why:
+                    faults.append(why[0].upper() + why[1:])
+                    cam_blocked = True             # blocked/too-dark/no image: can't trust occupancy -> fail safe
+            except Exception as e:
+                faults.append(f"Camera error: {e}")
+                cam_blocked = True
         if self.demo_fault:
             faults.append(self.demo_fault)               # demo button: behaves exactly like a real input fault
         new, cleared = set(faults) - set(self.faults), set(self.faults) - set(faults)
