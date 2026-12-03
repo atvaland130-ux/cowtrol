@@ -1,7 +1,7 @@
 # Cowtrol Systems configuration (body-temperature model version)
  
 serial:
-  port: /dev/ttyACM0        # Arduino Uno R4 WiFi over USB (check with: ls /dev/ttyACM* /dev/ttyUSB*)
+  port: /dev/serial/by-id/usb-Arduino_UNO_WiFi_R4_CMSIS-DAP_F0F5BD4F4D8C-if01   # stable by-id path (survives reboots; ACM0/ACM1 shifts). Find yours: ls -l /dev/serial/by-id/
   baud: 9600
  
 # ---------------- Model: predicted cow body temperature (CBT) rise ----------------
@@ -132,11 +132,6 @@ goal:
     # this MmCows dataset. "Rise" = deg C above each cow's own cool baseline (median CBT when THI < 68).
     target_rise_c: 0.15
     min_duty_pct: 0
-    # priority = what the fans do once the herd reaches the target (the LLM can switch it from free text):
-    #   welfare (default) = straight to full speed, the most cooling the fans can give
-    #   energy            = gentle ramp from target_air_full_m_s, reaching full at the heat-stress onset
-    #                       (stress_threshold_c - baseline_c = 0.20 C), or 0.05 C past the target if higher
-    priority: welfare
   limits:
     target_rise_c: [0.05, 0.4]  # 0.05 = cool hard (welfare / milk first), 0.4 = save energy
     min_duty_pct: [0, 100]
