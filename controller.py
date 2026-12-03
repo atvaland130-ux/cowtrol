@@ -134,7 +134,7 @@ def log(rec, cfg):
     areas.update({a["area"]: a for a in rec["areas"]})
     g = rec["goal"]
     row = {"timestamp": rec["timestamp"], "target_rise_c": g["target_rise_c"], "min_duty_pct": g["min_duty_pct"],
-           "priority": g.get("priority"), "goal_note": g.get("note")}
+           "goal_note": g.get("note")}
     for name, a in areas.items():
         for k in ("sensor", "sensor_borrowed", "temp_c", "rh", "thi_ambient", "solar_wm2", "clustering", "lying",
                   "hour", "cows_present", "fan_duty_pct", "ml_duty_pct", "air_speed_m_s", "air_speed_effect", "solar_effect",
@@ -192,6 +192,7 @@ class Controller:
         self.demo_drop = set()
         self.demo_fault = None
         self._hw_forced = False       # set when a sensor has no trustworthy neighbour -> forces fail-safe
+        self._cam_blocked = False      # set when the camera is enabled but can't see (blocked/dark/no image) -> forces fail-safe
         self.camera, self.camera_status = None, {"enabled": False}
         cam_cfg = cfg["safety_checks"]["camera"]
         if isinstance(link, SimLink) or cam_cfg["enabled"]:
@@ -213,11 +214,11 @@ class Controller:
             except Exception as e:
                 print(f"[vision] disabled: {e}")   # missing model/opencv/ultralytics -> fall back to manual
  
-    def set_goal(self, target_rise_c, min_duty_pct, note, source, priority=None):
-        g = {**clamp_goal(self.cfg, target_rise_c, min_duty_pct, priority), "note": note, "source": source}
+    def set_goal(self, target_rise_c, min_duty_pct, note, source):
+        g = {**clamp_goal(self.cfg, target_rise_c, min_duty_pct), "note": note, "source": source}
         with self.lock:
             self.goal = g
-        self.event(f"Goal -> rise under {g['target_rise_c']} C, fans at least {g['min_duty_pct']:.0f}%, {g['priority']} first ({note})")
+        self.event(f"Goal -> rise under {g['target_rise_c']} C, fans at least {g['min_duty_pct']:.0f}% ({note})")
         self.decide_now.set()
         return g
  
@@ -307,9 +308,11 @@ class Controller:
         these are a hardware malfunction, so they force the fail-safe even when safety.enabled is off."""
         faults = [f"Sensor {sid}: {why}" for sid, why in self.guard.faults(values).items()]
         faults += [f"No trustworthy sensor near {q} (its whole side is down)" for q in unsafe]
+        cam_blocked = False
         if self.camera_status.get("enabled"):
             if self.camera is None:
                 faults.append(self.camera_status["error"])
+                cam_blocked = True
             else:
                 try:
                     frame = self.camera.frame()
@@ -318,14 +321,19 @@ class Controller:
                     self.camera_status.update(brightness=round(bright, 1), fault=why)
                     if why:
                         faults.append(why[0].upper() + why[1:])
+                        cam_blocked = True       # blocked/too-dark/no image: can't trust occupancy -> fail safe
                 except Exception as e:
                     faults.append(f"Camera error: {e}")
+                    cam_blocked = True
         if self.demo_fault:
             faults.append(self.demo_fault)               # demo button: behaves exactly like a real input fault
         new, cleared = set(faults) - set(self.faults), set(self.faults) - set(faults)
-        # A missing sensor with no trustworthy neighbour is a hardware malfunction, so it fails the fans safe
-        # even with safety.enabled off (same posture as the no-data guard). The demo button does the same.
-        self._hw_forced = bool(unsafe)
+        # A missing sensor with no trustworthy neighbour, OR a camera that is enabled but can't see, is a hardware
+        # malfunction, so it fails the fans safe even with safety.enabled off (same posture as the no-data guard).
+        # The demo button does the same. A blocked camera also can't be trusted when it reports "no cows", so it
+        # forces 100% regardless of the (untrustworthy) occupancy reading -- see apply_safeguards.
+        self._cam_blocked = cam_blocked
+        self._hw_forced = bool(unsafe) or cam_blocked
         acts = self.cfg["safety"].get("enabled", True) or bool(self.demo_fault) or self._hw_forced
         for f in sorted(new):
             self.event(f"FAULT: {f} -> fans 100%" if acts else f"Sensor note (safety off, model keeps running): {f}")
@@ -348,8 +356,11 @@ class Controller:
             # Only blast the fans if there are cows to protect. If every zone is empty (camera), a sensor
             # fault leaves the fans off. When the stale guard already handled the command (no areas in the
             # record) keep that command and just flag the fault.
+            # A blocked camera's "no cows" is itself untrustworthy, so it must NOT fall into the no-cows-off
+            # branch -- it forces 100% like an occupied fault. Only a genuine empty barn (fault from elsewhere,
+            # camera still seeing) leaves the fans off.
             cows = any(a.get("cows_present") for a in rec["areas"])
-            if rec["areas"] and not cows:
+            if rec["areas"] and not cows and not getattr(self, "_cam_blocked", False):
                 rec["fan_duty_pct"] = [0.0] * n_fans
                 rec["overrides"].insert(0, "Input fault, but no cows -> fans off: " + "; ".join(faults))
                 rec["safety_status"] = "Fault (no cows, fans off)"
@@ -543,11 +554,9 @@ def make_app(ctl, cfg):
             t, d = float(j["target_rise_c"]), float(j.get("min_duty_pct", 0))
         except (KeyError, TypeError, ValueError):
             return jsonify(error="Enter numbers for the target and minimum fan speed."), 400
-        pr = j.get("priority")
         if j.get("reset"):
             t, d = cfg["goal"]["default"]["target_rise_c"], cfg["goal"]["default"]["min_duty_pct"]
-            pr = cfg["goal"]["default"].get("priority")
-        return jsonify(ctl.set_goal(t, d, "default" if j.get("reset") else "set by hand", "manual", pr))
+        return jsonify(ctl.set_goal(t, d, "default" if j.get("reset") else "set by hand", "manual"))
  
     @app.post("/api/goal")                 # free text -> LLM -> clamped numbers
     def goal():
@@ -559,14 +568,13 @@ def make_app(ctl, cfg):
             out = llm.set_goal(text, cfg, current, last)
         except Exception as e:
             return jsonify(error=f"LLM unavailable or invalid output: {e}"), 502
-        g = ctl.set_goal(out["target_rise_c"], out["min_duty_pct"], f"LLM: \"{text}\" -> {out['reason']}", "llm",
-                         out.get("priority"))
+        g = ctl.set_goal(out["target_rise_c"], out["min_duty_pct"], f"LLM: \"{text}\" -> {out['reason']}", "llm")
         return jsonify({**g, "reason": out["reason"], "clamped": out["clamped"]})
  
     @app.post("/api/goal/reset")           # drop any operator/LLM goal, go back to config default
     def goal_reset():
         d = cfg["goal"]["default"]
-        g = ctl.set_goal(d["target_rise_c"], d.get("min_duty_pct", 0), "default", "config", d.get("priority"))
+        g = ctl.set_goal(d["target_rise_c"], d.get("min_duty_pct", 0), "default", "config")
         return jsonify({**g, "reason": "back to default", "clamped": False})
  
     @app.post("/api/ask/clear")            # forget the assistant chat so far
@@ -633,7 +641,7 @@ def make_app(ctl, cfg):
             temp, rh = float(j["temp_c"]), float(j["rh"])
             z = {"clustering": float(j["clustering"]), "lying": float(j["lying"]),
                  "solar_wm2": float(j["solar_wm2"]), "cows_present": True, "hour": float(j["hour"])}
-            goal = clamp_goal(cfg, float(j["target_rise_c"]), float(j.get("min_duty_pct", 0)), j.get("priority"))
+            goal = clamp_goal(cfg, float(j["target_rise_c"]), float(j.get("min_duty_pct", 0)))
         except (KeyError, TypeError, ValueError):
             return jsonify(error="Enter a number in every box."), 400
         area = next((a for a in cfg["areas"] if a["name"] == j.get("area")), cfg["areas"][0])
